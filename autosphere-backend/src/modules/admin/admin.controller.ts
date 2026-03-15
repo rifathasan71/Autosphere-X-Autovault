@@ -3,7 +3,9 @@ import { AdminService } from './admin.service';
 import { JwtGuard } from '../auth/guards/jwt.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
-
+import { Res } from '@nestjs/common';
+import { Response } from 'express';
+import * as fs from 'fs';
 @UseGuards(JwtGuard, RolesGuard)
 @Roles('admin')
 @Controller('admin')
@@ -50,6 +52,24 @@ bookings(@Query('limit') limit = '5') {
 @Get('records/subscriptions')
 subscriptions(@Query('limit') limit = '5') {
   return this.svc.recentSubscriptions(Number(limit) || 5);
+}
+
+//
+@Get('sellers/:id/document/:kind')
+async downloadSellerDocument(
+  @Param('id') id: string,
+  @Param('kind') kind: 'trade' | 'tax',
+  @Res() res: Response,
+) {
+  const file = await this.svc.getSellerDocForDownload(id, kind);
+
+  return res.download(file.outputPath, file.originalName, () => {
+    try {
+      if (fs.existsSync(file.outputPath)) {
+        fs.unlinkSync(file.outputPath);
+      }
+    } catch {}
+  });
 }
 
 }

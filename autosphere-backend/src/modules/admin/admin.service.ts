@@ -6,6 +6,11 @@ import { VehicleEntity } from '../vehicles/vehicle.entity';
 import { ServiceListingEntity } from '../services/services.entity';
 import { PaymentOrderEntity } from '../payments/payment-order.entity';
 import { SubscriptionEntity } from '../subscriptions/subscription.entity';
+import { PqcBridgeService } from '../auth/pqc-bridge.service';
+import * as fs from 'fs';
+import * as path from 'path';
+import { BadRequestException } from '@nestjs/common';
+
 
 @Injectable()
 export class AdminService {
@@ -16,6 +21,7 @@ export class AdminService {
  @InjectRepository(PaymentOrderEntity) private readonly payments: Repository<PaymentOrderEntity>,
  @InjectRepository(SubscriptionEntity)
 private readonly subs: Repository<SubscriptionEntity>,
+private readonly pqcBridge: PqcBridgeService,
   ) {}
 
  async metrics() {
@@ -111,6 +117,48 @@ avPlans,
 }
 
 //
+private getAdminDownloadDir() {
+  const dir = path.join(process.cwd(), 'storage', 'admin_seller_doc_downloads');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+async getSellerDocForDownload(userId: string, kind: 'trade' | 'tax') {
+  const user = await this.users.findOne({ where: { id: userId } });
+  if (!user) throw new BadRequestException('Seller not found');
+
+  const isSeller =
+    user.role === 'vehicle_seller' ||
+    user.role === 'service_seller' ||
+    user.role === 'spare_parts_seller';
+
+  if (!isSeller) throw new BadRequestException('User is not a seller');
+
+  const modelFileId =
+    kind === 'trade' ? user.tradeLicenseModelFileId : user.incomeTaxModelFileId;
+
+  const originalName =
+    kind === 'trade' ? user.tradeLicenseName : user.incomeTaxName;
+
+  const mimeType =
+    kind === 'trade' ? user.tradeLicenseMime : user.incomeTaxMime;
+
+  if (!modelFileId) {
+    throw new BadRequestException('Encrypted document not found');
+  }
+
+  const out = await this.pqcBridge.downloadToWindowsDir(
+    modelFileId,
+    this.getAdminDownloadDir(),
+  );
+
+  return {
+    outputPath: out.outputPath,
+    originalName: originalName || (kind === 'trade' ? 'trade-license.bin' : 'income-tax.bin'),
+    mimeType: mimeType || 'application/octet-stream',
+  };
+}
+//
 async recentSubscriptions(limit = 5) {
   const take = Math.max(1, Math.min(50, Number(limit) || 5));
 
@@ -202,6 +250,14 @@ async recentWorkshopBookings(limit = 5) {
         'sellerContact',
         'sellerTin',
         'createdAt',
+        'tradeLicenseName',
+'tradeLicenseMime',
+'tradeLicenseModelFileId',
+'tradeLicenseStorageStatus',
+'incomeTaxName',
+'incomeTaxMime',
+'incomeTaxModelFileId',
+'incomeTaxStorageStatus',
       ],
       order: { createdAt: 'DESC' },
     });
@@ -218,6 +274,15 @@ async recentWorkshopBookings(limit = 5) {
       sellerContact: u.sellerContact,
       sellerTin: u.sellerTin,
       createdAt: u.createdAt,
+      tradeLicenseName: u.tradeLicenseName,
+  tradeLicenseMime: u.tradeLicenseMime,
+  hasTradeLicense: !!u.tradeLicenseModelFileId,
+  tradeLicenseStorageStatus: u.tradeLicenseStorageStatus,
+
+  incomeTaxName: u.incomeTaxName,
+  incomeTaxMime: u.incomeTaxMime,
+  hasIncomeTax: !!u.incomeTaxModelFileId,
+  incomeTaxStorageStatus: u.incomeTaxStorageStatus,
     }));
   }
 

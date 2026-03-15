@@ -39,13 +39,20 @@ export class RecordFile {
   @Column({ type: 'bigint' })
   sizeBytes: string;
 
-  // Encrypted bytes stored in Postgres
-  @Column({ type: 'bytea' ,select: false })
-  ciphertext: Buffer;
+  @Column({ type: 'bytea', select: false, nullable: true })
+  ciphertext?: Buffer | null;
 
-  // crypto metadata: nonce, wrapped_key, version, signatures etc.
   @Column({ type: 'jsonb', nullable: true })
   cryptoMeta?: any;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  modelFileId?: string | null;
+
+  @Column({ type: 'varchar', length: 40, default: 'pending_model' })
+  storageStatus: string;
+
+  @Column({ type: 'text', nullable: true })
+  pendingLocalPath?: string | null;
 
   @CreateDateColumn()
   createdAt: Date;

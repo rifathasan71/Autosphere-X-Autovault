@@ -1,0 +1,7 @@
+label=visa
+holderName=refat
+cardNumber=1234567891234567
+expMonth=02
+expYear=2029
+cvv=1234
+billingAddress=new  card

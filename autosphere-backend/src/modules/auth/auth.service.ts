@@ -11,7 +11,9 @@ import { LoginDto } from './dto/login.dto';
 import { PasswordResetEntity } from './password-reset.entity';
 import * as crypto from 'crypto';
 import * as nodemailer from 'nodemailer';
-
+import * as fs from 'fs';
+import * as path from 'path';
+import { PqcBridgeService } from './pqc-bridge.service';
 
 
 type SellerDocs = {
@@ -26,7 +28,26 @@ export class AuthService {
   @InjectRepository(PasswordResetEntity) private readonly resets: Repository<PasswordResetEntity>,
   private readonly jwt: JwtService,
   private readonly cfg: ConfigService,
+  private readonly pqcBridge: PqcBridgeService,
 ) {}
+
+
+
+
+//
+private getPendingDir() {
+  const dir = path.join(process.cwd(), 'storage', 'seller_doc_pending');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+private writeTempFile(originalName: string, buffer: Buffer) {
+  const safeName = `${crypto.randomUUID()}-${originalName.replace(/[^\w.\-]+/g, '_')}`;
+  const fullPath = path.join(this.getPendingDir(), safeName);
+  fs.writeFileSync(fullPath, buffer);
+  return fullPath;
+}
+//
 
   private async signTokens(user: UserEntity) {
     const accessTtl = this.cfg.get('ACCESS_TOKEN_TTL') || '15m';
@@ -58,23 +79,28 @@ export class AuthService {
       dto.role === 'service_seller' ||
       dto.role === 'spare_parts_seller';
 
-    if (isSeller) {
-      if (!dto.sellerLocation || !dto.sellerContact || !dto.sellerTin) {
-        throw new BadRequestException('Seller fields missing');
-      }
-      if (!docs?.trade || !docs?.tax) {
-        throw new BadRequestException('Seller documents are required');
-      }
+    let tradeModelFileId: string | null = null;
+let taxModelFileId: string | null = null;
 
-      // Optional: allow only pdf/jpg/png
-      const allowed = ['application/pdf', 'image/jpeg', 'image/png'];
-      if (docs.trade && !allowed.includes(docs.trade.mimetype)) {
-        throw new BadRequestException('Invalid trade license file type');
-      }
-      if (docs.tax && !allowed.includes(docs.tax.mimetype)) {
-        throw new BadRequestException('Invalid income tax file type');
-      }
-    }
+if (isSeller) {
+  if (docs?.trade) {
+    const tradeTempPath = this.writeTempFile(docs.trade.originalname, docs.trade.buffer);
+    tradeModelFileId = await this.pqcBridge.uploadFileFromWindowsPath(tradeTempPath);
+
+    try {
+      if (fs.existsSync(tradeTempPath)) fs.unlinkSync(tradeTempPath);
+    } catch {}
+  }
+
+  if (docs?.tax) {
+    const taxTempPath = this.writeTempFile(docs.tax.originalname, docs.tax.buffer);
+    taxModelFileId = await this.pqcBridge.uploadFileFromWindowsPath(taxTempPath);
+
+    try {
+      if (fs.existsSync(taxTempPath)) fs.unlinkSync(taxTempPath);
+    } catch {}
+  }
+}
 
     const passwordHash = await bcrypt.hash(dto.password, 12);
 
@@ -91,13 +117,21 @@ export class AuthService {
     user.sellerContact = dto.sellerContact ?? null;
     user.sellerTin = dto.sellerTin ?? null;
 
-    user.tradeLicenseBytes = docs?.trade ? docs.trade.buffer : null;
-    user.tradeLicenseName = docs?.trade ? docs.trade.originalname : null;
-    user.tradeLicenseMime = docs?.trade ? docs.trade.mimetype : null;
+    //
+user.tradeLicenseBytes = null;
+user.tradeLicenseName = docs?.trade ? docs.trade.originalname : null;
+user.tradeLicenseMime = docs?.trade ? docs.trade.mimetype : null;
+user.tradeLicenseModelFileId = tradeModelFileId;
+user.tradeLicenseStorageStatus = docs?.trade ? 'stored_in_model' : null;
 
-    user.incomeTaxBytes = docs?.tax ? docs.tax.buffer : null;
-    user.incomeTaxName = docs?.tax ? docs.tax.originalname : null;
-    user.incomeTaxMime = docs?.tax ? docs.tax.mimetype : null;
+user.incomeTaxBytes = null;
+user.incomeTaxName = docs?.tax ? docs.tax.originalname : null;
+user.incomeTaxMime = docs?.tax ? docs.tax.mimetype : null;
+user.incomeTaxModelFileId = taxModelFileId;
+user.incomeTaxStorageStatus = docs?.tax ? 'stored_in_model' : null;
+    //
+   
+
 
     user.refreshTokenHash = null;
 
@@ -180,6 +214,8 @@ export class AuthService {
       sellerTin: user.sellerTin,
       hasTradeLicense: !!user.tradeLicenseBytes,
       hasIncomeTax: !!user.incomeTaxBytes,
+      isVerified: user.isVerified,
+isBlocked: user.isBlocked,
     };
   }
   private genOtp() {

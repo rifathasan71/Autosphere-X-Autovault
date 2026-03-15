@@ -6,11 +6,8 @@ import { RecordsController } from './records.controller';
 import { RecordsService } from './records.service';
 import { FileAccessOtp } from './entities/file-access-otp.entity';
 import { MailService } from 'src/auth/mail.service';
-
-//
 import { JwtModule } from '@nestjs/jwt';
-
-//
+import { PqcBridgeService } from './pqc-bridge.service';
 
 @Module({
   imports: [
@@ -21,6 +18,6 @@ import { JwtModule } from '@nestjs/jwt';
     }),
   ],
   controllers: [RecordsController],
-  providers: [RecordsService, MailService],
+  providers: [RecordsService, MailService, PqcBridgeService],
 })
 export class RecordsModule {}

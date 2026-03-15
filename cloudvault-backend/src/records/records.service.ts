@@ -1,15 +1,17 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { RecordEntity } from './entities/record.entity';
 import { RecordFile, FileCategory } from './entities/record-file.entity';
 import { CreateRecordDto } from './dto/create-record.dto';
-import { FileAccessOtp } from './entities/file-access-otp.entity';
+import { FileAccessOtp, OtpPurpose } from './entities/file-access-otp.entity';
 import { JwtService } from '@nestjs/jwt';
 import { MailService } from '../auth/mail.service';
 import * as bcrypt from 'bcrypt';
-import { OtpPurpose } from './entities/file-access-otp.entity';
-import { UnauthorizedException } from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as crypto from 'crypto';
+import { PqcBridgeService } from './pqc-bridge.service';
 
 type Uploaded = Express.Multer.File;
 
@@ -19,31 +21,80 @@ export class RecordsService {
     @InjectRepository(RecordEntity) private recordRepo: Repository<RecordEntity>,
     @InjectRepository(RecordFile) private fileRepo: Repository<RecordFile>,
     @InjectRepository(FileAccessOtp) private fileOtpRepo: Repository<FileAccessOtp>,
-     private jwt: JwtService,
+    private jwt: JwtService,
     private mail: MailService,
+    private pqcBridge: PqcBridgeService,
   ) {}
 
-  async create(ownerUserId: string, dto: CreateRecordDto, filesByCategory: Partial<Record<FileCategory, Uploaded[]>>) {
-    // 1) Create record
-    const record = this.recordRepo.create({ ownerUserId, ...dto });
-
-   try {
-  await this.recordRepo.save(record);
-} catch (err: any) {
-  // Only duplicates are 23505 in Postgres
-  if (err?.code === '23505') {
-    throw new BadRequestException('Record name already exists');
+  private getPendingDir() {
+    const dir = path.join(process.cwd(), 'storage', 'record_file_pending');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
   }
-  throw new BadRequestException(err?.message || 'DB error');
-}
 
+  private getDownloadDir() {
+    const dir = path.join(process.cwd(), 'storage', 'record_file_downloads');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
 
-    // 2) Store files (TEMP: store plaintext in ciphertext field for now)
-    // After Python integration, we’ll replace this with encrypted bytes
+  private writeTempFile(originalName: string, buffer: Buffer) {
+    const safeName = `${crypto.randomUUID()}-${originalName.replace(/[^\w.\-]+/g, '_')}`;
+    const fullPath = path.join(this.getPendingDir(), safeName);
+    fs.writeFileSync(fullPath, buffer);
+    return fullPath;
+  }
+
+  private buildBankTxt(dto: CreateRecordDto) {
+    return [
+      `recordName=${dto.recordName || ''}`,
+      `bankName=${dto.bankName || ''}`,
+      `accountHolderName=${dto.accountHolderName || ''}`,
+      `accountNumber=${dto.accountNumber || ''}`,
+      `routingNumber=${dto.routingNumber || ''}`,
+    ].join('\n');
+  }
+
+  async create(ownerUserId: string, dto: CreateRecordDto, filesByCategory: Partial<Record<FileCategory, Uploaded[]>>) {
+    const record = this.recordRepo.create({
+      ownerUserId,
+      ...dto,
+      bankModelFileId: null,
+      bankStorageStatus: 'pending_model',
+    });
+
+    try {
+      await this.recordRepo.save(record);
+    } catch (err: any) {
+      if (err?.code === '23505') {
+        throw new BadRequestException('Record name already exists');
+      }
+      throw new BadRequestException(err?.message || 'DB error');
+    }
+
     const rows: RecordFile[] = [];
 
     for (const [cat, files] of Object.entries(filesByCategory) as [FileCategory, Uploaded[]][]) {
       for (const f of files || []) {
+        const tempPath = this.writeTempFile(f.originalname, f.buffer);
+
+        let modelFileId: string | null = null;
+        let storageStatus = 'pending_model';
+
+        try {
+  modelFileId = await this.pqcBridge.uploadFileFromWindowsPath(tempPath);
+  storageStatus = 'stored_in_model';
+
+  try {
+    if (fs.existsSync(tempPath)) {
+      fs.unlinkSync(tempPath);
+    }
+  } catch {}
+} catch (e: any) {
+  console.error(`Vault file upload failed [${f.originalname}]:`, e?.message || e);
+  throw new BadRequestException(`Vault file encryption failed for ${f.originalname}`);
+}
+
         rows.push(
           this.fileRepo.create({
             ownerUserId,
@@ -52,14 +103,49 @@ export class RecordsService {
             originalName: f.originalname,
             mimeType: f.mimetype,
             sizeBytes: String(f.size),
-            ciphertext: f.buffer, // TEMP
-            cryptoMeta: { mode: 'TEMP_PLAINTEXT' }, // TEMP marker so you can see it
+            ciphertext: null,
+            cryptoMeta: { mode: 'PQC_MODEL', uploadedAt: new Date().toISOString() },
+            modelFileId,
+            storageStatus,
+            pendingLocalPath: tempPath,
           }),
         );
       }
     }
 
-    if (rows.length) await this.fileRepo.save(rows);
+    if (rows.length) {
+      await this.fileRepo.save(rows);
+    }
+
+    const hasAnyBank =
+      !!dto.bankName?.trim() ||
+      !!dto.accountHolderName?.trim() ||
+      !!dto.accountNumber?.trim() ||
+      !!dto.routingNumber?.trim();
+
+    if (hasAnyBank) {
+      const bankTxt = this.buildBankTxt(dto);
+      const bankTempName = `${crypto.randomUUID()}-bank-details.txt`;
+      const bankTempPath = path.join(this.getPendingDir(), bankTempName);
+      fs.writeFileSync(bankTempPath, bankTxt, 'utf8');
+
+      try {
+  const bankModelFileId = await this.pqcBridge.uploadFileFromWindowsPath(bankTempPath);
+  record.bankModelFileId = bankModelFileId;
+  record.bankStorageStatus = 'stored_in_model';
+
+  try {
+    if (fs.existsSync(bankTempPath)) {
+      fs.unlinkSync(bankTempPath);
+    }
+  } catch {}
+} catch (e: any) {
+  console.error('Bank details upload failed:', e?.message || e);
+  throw new BadRequestException('Bank details encryption failed');
+}
+
+      await this.recordRepo.save(record);
+    }
 
     return this.getOne(ownerUserId, record.id);
   }
@@ -77,20 +163,15 @@ export class RecordsService {
     return record;
   }
 
-
-//newly
- private generateOtp(): string {
+  private generateOtp(): string {
     return Math.floor(100000 + Math.random() * 900000).toString();
   }
 
-  // ===== OTP REQUEST =====
   async requestActionOtp(ownerUserId: string, email: string, targetId: string, purpose: OtpPurpose) {
     if (!email) throw new BadRequestException('Email missing in JWT payload');
 
     const otp = this.generateOtp();
     const otpHash = await bcrypt.hash(otp, 10);
-
-    // 2 minutes
     const expiresAt = new Date(Date.now() + 2 * 60 * 1000);
 
     await this.fileOtpRepo.save(
@@ -104,11 +185,10 @@ export class RecordsService {
       }),
     );
 
-    await this.mail.sendOtp(email, otp); // reuse your mail service
+    await this.mail.sendOtp(email, otp);
     return { message: 'OTP sent (if email exists).' };
   }
 
-  // ===== OTP VERIFY -> ACTION TOKEN =====
   async verifyActionOtp(ownerUserId: string, targetId: string, purpose: OtpPurpose, otp: string) {
     const record = await this.fileOtpRepo.findOne({
       where: { ownerUserId, targetId, purpose, used: false },
@@ -124,7 +204,6 @@ export class RecordsService {
     record.used = true;
     await this.fileOtpRepo.save(record);
 
-    // Short-lived action token (2 minutes)
     const actionToken = this.jwt.sign(
       {
         sub: ownerUserId,
@@ -138,7 +217,6 @@ export class RecordsService {
     return { actionToken, expiresInSeconds: 120 };
   }
 
-  // ===== GUARD CHECK FOR ACTION TOKEN =====
   verifyActionToken(actionToken: string, ownerUserId: string, targetId: string, purpose: OtpPurpose) {
     try {
       const payload: any = this.jwt.verify(actionToken);
@@ -154,10 +232,10 @@ export class RecordsService {
     }
   }
 
-  // ===== FILE META (no ciphertext) =====
   async getFileMeta(ownerUserId: string, fileId: string) {
     const f = await this.fileRepo.findOne({ where: { id: fileId, ownerUserId } });
     if (!f) throw new BadRequestException('File not found');
+
     return {
       id: f.id,
       recordId: f.recordId,
@@ -166,35 +244,58 @@ export class RecordsService {
       mimeType: f.mimeType,
       sizeBytes: f.sizeBytes,
       cryptoMeta: f.cryptoMeta ?? null,
+      modelFileId: f.modelFileId ?? null,
+      storageStatus: f.storageStatus,
       createdAt: f.createdAt,
     };
   }
 
-  // ===== FILE DOWNLOAD (needs ciphertext select) =====
-  async getFileForDownload(ownerUserId: string, fileId: string) {
-  const f = await this.fileRepo
-    .createQueryBuilder('rf')
-    .select(['rf.id', 'rf.ownerUserId', 'rf.originalName', 'rf.mimeType', 'rf.sizeBytes'])
-    .addSelect('rf.ciphertext') // because select:false
-    .where('rf.id = :fileId', { fileId })
-    .andWhere('rf.ownerUserId = :ownerUserId', { ownerUserId })
-    .getOne();
-
+ async getFileForDownload(ownerUserId: string, fileId: string) {
+  const f = await this.fileRepo.findOne({ where: { id: fileId, ownerUserId } });
   if (!f) throw new BadRequestException('File not found');
+  if (!f.modelFileId) throw new BadRequestException('Encrypted model file not found');
 
-  console.log('DB file row:', {
-    id: f.id,
-    sizeBytes: f.sizeBytes,
-    hasCiphertext: !!f.ciphertext,
-    isBuffer: Buffer.isBuffer(f.ciphertext),
-    cipherLen: f.ciphertext?.length,
-  });
+  const out = await this.pqcBridge.downloadToWindowsDir(
+    f.modelFileId,
+    this.getDownloadDir(),
+  );
 
-  return f;
+  return {
+    originalName: f.originalName,
+    mimeType: f.mimeType || 'application/octet-stream',
+    outputPath: out.outputPath, // already full file path
+  };
 }
 
+  async getBankDetailsForView(ownerUserId: string, recordId: string) {
+    const record = await this.recordRepo.findOne({ where: { id: recordId, ownerUserId } });
+    if (!record) throw new BadRequestException('Record not found');
+    if (!record.bankModelFileId) throw new BadRequestException('Encrypted bank file not found');
+
+    const out = await this.pqcBridge.downloadToWindowsDir(record.bankModelFileId, this.getDownloadDir());
+    const content = fs.readFileSync(out.outputPath, 'utf8');
+
+    try {
+      if (fs.existsSync(out.outputPath)) fs.unlinkSync(out.outputPath);
+    } catch {}
+
+    const lines = Object.fromEntries(
+      content
+        .split('\n')
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const idx = line.indexOf('=');
+          if (idx < 0) return [line, ''];
+          return [line.slice(0, idx), line.slice(idx + 1)];
+        }),
+    );
+
+    return {
+      bankName: lines.bankName || '—',
+      accountHolderName: lines.accountHolderName || '—',
+      accountNumber: lines.accountNumber || '—',
+      routingNumber: lines.routingNumber || '—',
+    };
+  }
 }
-
-
-
-

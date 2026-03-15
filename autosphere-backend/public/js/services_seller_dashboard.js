@@ -428,24 +428,34 @@ await api(`/services/${editingId}`, {
     
 
   async function loadSeller() {
-    const me = await api("/auth/me");
-    seller = me;
+  const me = await api("/auth/me");
+  seller = me;
 
-    sellerName.textContent = me.name || "—";
-    sellerPhone.textContent = me.phone || "—";
-    sellerLocation.textContent = me.sellerLocation || me.city || "—";
-    sellerAbout.textContent = "Services, spare parts, and support.";
-    sellerBadge.textContent = "Service Provider";
-
-    if (sellerLocation.textContent && sellerLocation.textContent !== "—") {
-      svcCity.value = sellerLocation.textContent;
-      partCity.value = sellerLocation.textContent;
-    }
-    if (sellerPhone.textContent && sellerPhone.textContent !== "—") {
-      svcPhone.value = sellerPhone.textContent;
-      partPhone.value = sellerPhone.textContent;
-    }
+  if (
+    (me.role === "vehicle_seller" || me.role === "service_seller" || me.role === "spare_parts_seller") &&
+    !me.isVerified
+  ) {
+    alert("Your seller account is pending admin verification.");
+    localStorage.removeItem("access_token");
+    window.location.replace("login.html");
+    return;
   }
+
+  sellerName.textContent = me.name || "—";
+  sellerPhone.textContent = me.phone || "—";
+  sellerLocation.textContent = me.sellerLocation || me.city || "—";
+  sellerAbout.textContent = "Services, spare parts, and support.";
+  sellerBadge.textContent = "Service Provider";
+
+  if (sellerLocation.textContent && sellerLocation.textContent !== "—") {
+    svcCity.value = sellerLocation.textContent;
+    partCity.value = sellerLocation.textContent;
+  }
+  if (sellerPhone.textContent && sellerPhone.textContent !== "—") {
+    svcPhone.value = sellerPhone.textContent;
+    partPhone.value = sellerPhone.textContent;
+  }
+}
 
   async function loadListings() {
     const data = await api("/services/my");

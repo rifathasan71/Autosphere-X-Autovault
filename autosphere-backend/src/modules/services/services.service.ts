@@ -44,6 +44,30 @@ export class ServicesService {
   @InjectRepository(UserEntity) private readonly users: Repository<UserEntity>,
   ) {}
 
+  //
+private async ensureVerifiedSeller(sellerId: string) {
+  const user = await this.users.findOne({ where: { id: sellerId } });
+  if (!user) throw new ForbiddenException('User not found');
+
+  const allowed =
+    user.role === 'service_seller' || user.role === 'spare_parts_seller';
+
+  if (!allowed) {
+    throw new ForbiddenException('Only workshop sellers can manage these listings');
+  }
+
+  if (!user.isVerified) {
+    throw new ForbiddenException('Your seller account is pending admin verification');
+  }
+
+  if (user.isBlocked) {
+    throw new ForbiddenException('Your account is blocked');
+  }
+
+  return user;
+}
+  //
+
   private toDto(l: ServiceListingEntity, imageIds: string[]): ServiceListItem {
     const coverId = imageIds[0];
     return {
@@ -73,6 +97,7 @@ export class ServicesService {
   }
 
   async create(sellerId: string, dto: CreateServiceListingDto, files: Express.Multer.File[] = []) {
+    await this.ensureVerifiedSeller(sellerId);
     // category sanity
     if (dto.category === 'service' && !dto.serviceType) {
       throw new BadRequestException('serviceType is required for service category');
@@ -148,6 +173,7 @@ export class ServicesService {
   }
 
   async update(id: string, sellerId: string, dto: UpdateServiceListingDto) {
+    await this.ensureVerifiedSeller(sellerId);
     const l = await this.listings.findOne({ where: { id } });
     if (!l) throw new NotFoundException('Listing not found');
     if (l.sellerId !== sellerId) throw new ForbiddenException();
@@ -172,6 +198,7 @@ if (l.category === 'part' && dto.stock !== undefined) {
   }
 
   async setStatus(id: string, sellerId: string, status: ServiceStatus) {
+    await this.ensureVerifiedSeller(sellerId);
     const l = await this.listings.findOne({ where: { id } });
     if (!l) throw new NotFoundException('Listing not found');
     if (l.sellerId !== sellerId) throw new ForbiddenException();
@@ -182,6 +209,7 @@ if (l.category === 'part' && dto.stock !== undefined) {
   }
 
   async remove(id: string, sellerId: string) {
+    await this.ensureVerifiedSeller(sellerId);
     const l = await this.listings.findOne({ where: { id } });
     if (!l) throw new NotFoundException('Listing not found');
     if (l.sellerId !== sellerId) throw new ForbiddenException();

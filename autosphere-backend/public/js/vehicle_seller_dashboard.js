@@ -131,15 +131,25 @@ const btnSaveProfile = document.getElementById("btnSaveProfile");
 
   // ================= Seller =================
   async function loadSeller() {
-    const me = await api("/auth/me");
-    seller = me;
+  const me = await api("/auth/me");
+  seller = me;
 
-    sellerName.textContent = me.name || "Vehicle Seller";
-    sellerPhone.textContent = me.phone || "—";
-    sellerLocation.textContent = me.sellerLocation || me.city || "—";
-    sellerAbout.textContent = "Vehicle listings • Reliable deals";
-    sellerBadge.textContent = "Vehicle Seller";
+  if (
+    (me.role === "vehicle_seller" || me.role === "service_seller" || me.role === "spare_parts_seller") &&
+    !me.isVerified
+  ) {
+    alert("Your seller account is pending admin verification.");
+    localStorage.removeItem("access_token");
+    window.location.replace("login.html");
+    return;
   }
+
+  sellerName.textContent = me.name || "Vehicle Seller";
+  sellerPhone.textContent = me.phone || "—";
+  sellerLocation.textContent = me.sellerLocation || me.city || "—";
+  sellerAbout.textContent = "Vehicle listings • Reliable deals";
+  sellerBadge.textContent = "Vehicle Seller";
+}
 
   // ================= Vehicles API =================
   async function loadListings() {

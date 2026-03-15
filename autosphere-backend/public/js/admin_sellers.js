@@ -37,15 +37,19 @@ async function api(path, opts = {}) {
   ];
 
   async function loadSellersFromDb() {
-  // backend returns unified list: { id, name, phone, city, type, isVerified }
   const data = await api("/admin/sellers?type=all");
   return (Array.isArray(data) ? data : []).map(x => ({
     seller_id: x.id,
-    type: x.type, // "vehicle" | "workshop"
+    type: x.type,
     name: x.name,
     phone: x.phone || "",
     city: x.city || "",
     is_verified: !!x.isVerified,
+
+    hasTradeLicense: !!x.hasTradeLicense,
+    tradeLicenseName: x.tradeLicenseName || "",
+    hasIncomeTax: !!x.hasIncomeTax,
+    incomeTaxName: x.incomeTaxName || "",
   }));
 }
 
@@ -116,25 +120,99 @@ let sellers = [];
     return out;
   }
 
-  function renderRow(s) {
-    const btnClass = s.is_verified ? "btn btn-mini btn-unverify" : "btn btn-mini btn-verify";
-    const btnText = s.is_verified ? "Unverify" : "Verify";
-    return `
-      <div class="trow" data-id="${escapeHtml(s.seller_id)}">
-        <div class="tcell" data-label="Seller">${escapeHtml(s.name)} <span class="muted">(${escapeHtml(s.seller_id)})</span></div>
-        <div class="tcell" data-label="Phone">${escapeHtml(s.phone)}</div>
-        <div class="tcell" data-label="City">${escapeHtml(s.city)}</div>
-        <div class="tcell" data-label="Status">${badgeVerified(s.is_verified)}</div>
-        <div class="tcell" data-label="Action">
-          <div class="action-row">
-            <button class="${btnClass}" type="button" data-action="toggle" data-id="${escapeHtml(s.seller_id)}">
-              ${btnText}
-            </button>
-          </div>
+ function renderRow(s) {
+  const btnClass = s.is_verified ? "btn btn-mini btn-unverify" : "btn btn-mini btn-verify";
+  const btnText = s.is_verified ? "Unverify" : "Verify";
+
+  return `
+    <div class="trow" data-id="${escapeHtml(s.seller_id)}">
+      <div class="tcell" data-label="Seller">${escapeHtml(s.name)} <span class="muted">(${escapeHtml(s.seller_id)})</span></div>
+      <div class="tcell" data-label="Phone">${escapeHtml(s.phone)}</div>
+      <div class="tcell" data-label="City">${escapeHtml(s.city)}</div>
+      <div class="tcell" data-label="Status">${badgeVerified(s.is_verified)}</div>
+      <div class="tcell" data-label="Action">
+        <div class="action-row" style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-mini btn-ghost" type="button" data-action="downloadTrade" data-id="${escapeHtml(s.seller_id)}" ${s.hasTradeLicense ? "" : "disabled"}>
+            Trade License
+          </button>
+          <button class="btn btn-mini btn-ghost" type="button" data-action="downloadTax" data-id="${escapeHtml(s.seller_id)}" ${s.hasIncomeTax ? "" : "disabled"}>
+            Income Tax
+          </button>
+          <button class="${btnClass}" type="button" data-action="toggle" data-id="${escapeHtml(s.seller_id)}">
+            ${btnText}
+          </button>
         </div>
       </div>
-    `;
+    </div>
+  `;
+}
+
+//
+async function downloadSellerDoc(sellerId, kind) {
+  const token = localStorage.getItem("access_token");
+
+  const res = await fetch(`${API_BASE}/admin/sellers/${sellerId}/document/${kind}`, {
+    method: "GET",
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+
+  if (res.status === 401) {
+    localStorage.removeItem("access_token");
+    window.location.replace("login.html");
+    return;
   }
+
+  if (!res.ok) throw new Error("Download failed");
+
+  const blob = await res.blob();
+
+  let filename = `${kind}.bin`;
+  const cd = res.headers.get("content-disposition") || "";
+  const m = cd.match(/filename="([^"]+)"/i);
+  if (m?.[1]) filename = m[1];
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+//
+document.addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-action]");
+  if (!btn) return;
+
+  const action = btn.dataset.action;
+  const id = btn.dataset.id;
+
+  try {
+    if (action === "toggle") {
+      await toggleVerify(id);
+      return;
+    }
+
+    if (action === "downloadTrade") {
+      await downloadSellerDoc(id, "trade");
+      showToast("Trade license download started", "ok");
+      return;
+    }
+
+    if (action === "downloadTax") {
+      await downloadSellerDoc(id, "tax");
+      showToast("Income tax download started", "ok");
+      return;
+    }
+  } catch (e) {
+    showToast(e.message || "Action failed", "bad");
+  }
+});
+//
 
   function renderTables() {
     const vehicleList = applyFilters(sellers, "vehicle");

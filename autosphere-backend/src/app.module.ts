@@ -6,7 +6,7 @@ import { VehicleModule } from './modules/vehicles/vehicle.module';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'path';
 import { ServicesModule } from './modules/services/services.module';
-
+import { CardsModule } from './modules/cards/cards.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { SubscriptionsModule } from './modules/subscriptions/subscriptions.module';
@@ -45,6 +45,8 @@ import { SubscriptionsModule } from './modules/subscriptions/subscriptions.modul
     AdminModule,
     //
      SubscriptionsModule,
+     //
+     CardsModule,
 
   ],
 })

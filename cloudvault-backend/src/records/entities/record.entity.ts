@@ -15,7 +15,6 @@ export class RecordEntity {
   @Column({ type: 'varchar', length: 150 })
   recordName: string;
 
-  // Bank details (field-by-field)
   @Column({ type: 'varchar', length: 120, nullable: true })
   bankName?: string;
 
@@ -27,6 +26,12 @@ export class RecordEntity {
 
   @Column({ type: 'varchar', length: 60, nullable: true })
   routingNumber?: string;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  bankModelFileId?: string | null;
+
+  @Column({ type: 'varchar', length: 40, default: 'pending_model' })
+  bankStorageStatus: string;
 
   @CreateDateColumn()
   createdAt: Date;

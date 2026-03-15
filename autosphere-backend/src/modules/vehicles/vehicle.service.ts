@@ -5,6 +5,7 @@ import { VehicleEntity } from './vehicle.entity';
 import { CreateVehicleDto } from './dto/create-vehicle.dto';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { VehicleImageEntity } from './vehicle-image.entity';
+import { UserEntity } from '../users/user.entity';
 //
 type VehicleListItem = {
   id: string;
@@ -35,9 +36,34 @@ export class VehicleService {
     @InjectRepository(VehicleEntity)
     private readonly vehicles: Repository<VehicleEntity>,
      @InjectRepository(VehicleImageEntity) private readonly images: Repository<VehicleImageEntity>,
+      @InjectRepository(UserEntity)
+  private readonly users: Repository<UserEntity>,
   ) {}
 
+//
+private async ensureVerifiedSeller(sellerId: string) {
+  const user = await this.users.findOne({ where: { id: sellerId } });
+  if (!user) throw new ForbiddenException('User not found');
+
+  if (user.role !== 'vehicle_seller') {
+    throw new ForbiddenException('Only vehicle sellers can manage vehicle listings');
+  }
+
+  if (!user.isVerified) {
+    throw new ForbiddenException('Your seller account is pending admin verification');
+  }
+
+  if (user.isBlocked) {
+    throw new ForbiddenException('Your account is blocked');
+  }
+
+  return user;
+}
+
+
+
   async create(sellerId: string, dto: CreateVehicleDto, files: Express.Multer.File[] = []) {
+    await this.ensureVerifiedSeller(sellerId);
   const vehicle = new VehicleEntity();
   vehicle.sellerId = sellerId;
   Object.assign(vehicle, dto);
@@ -66,6 +92,11 @@ export class VehicleService {
 
   return this.getOneForOwner(saved.id, sellerId);
 }
+
+//
+
+//
+
 //
   private toListDto(v: VehicleEntity, coverId: string | undefined, imageIds: string[]): VehicleListItem {
   const imageUrls = imageIds.map((id) => `/vehicles/${v.id}/images/${id}`);
@@ -175,6 +206,7 @@ async getImage(vehicleId: string, imageId: string) {
 //
 
   async update(id: string, sellerId: string, dto: UpdateVehicleDto) {
+    await this.ensureVerifiedSeller(sellerId);
     const vehicle = await this.vehicles.findOne({ where: { id } });
     if (!vehicle) throw new NotFoundException('Vehicle not found');
     if (vehicle.sellerId !== sellerId) throw new ForbiddenException();
@@ -184,6 +216,7 @@ async getImage(vehicleId: string, imageId: string) {
   }
 
   async updateStatus(id: string, sellerId: string, status: 'available' | 'sold' | 'hidden') {
+    await this.ensureVerifiedSeller(sellerId);
     const vehicle = await this.vehicles.findOne({ where: { id } });
     if (!vehicle) throw new NotFoundException();
     if (vehicle.sellerId !== sellerId) throw new ForbiddenException();
@@ -193,6 +226,7 @@ async getImage(vehicleId: string, imageId: string) {
   }
 
   async remove(id: string, sellerId: string) {
+    await this.ensureVerifiedSeller(sellerId);
     const vehicle = await this.vehicles.findOne({ where: { id } });
     if (!vehicle) throw new NotFoundException();
     if (vehicle.sellerId !== sellerId) throw new ForbiddenException();

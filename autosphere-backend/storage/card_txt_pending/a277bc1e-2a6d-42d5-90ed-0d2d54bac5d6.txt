@@ -1,0 +1,7 @@
+label=ms card
+holderName=labib
+cardNumber=1234567654321234
+expMonth=08
+expYear=2028
+cvv=1234
+billingAddress=asdfghjhgfdsdfghj

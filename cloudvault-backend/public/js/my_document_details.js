@@ -409,20 +409,41 @@ async function apiDownloadBlobAuth(path, actionToken) {
         targetId: recordId,
         requestPath: `/records/${encodeURIComponent(recordId)}/bank/request-otp`,
         verifyPath: `/records/${encodeURIComponent(recordId)}/bank/verify-otp`,
-        onSuccess: async () => {
+
+                onSuccess: async (actionToken) => {
+          const token = getToken();
+          const res = await fetch(`${API}/records/${encodeURIComponent(recordId)}/bank/view`, {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "x-action-token": actionToken,
+            },
+          });
+
+          if (!res.ok) {
+            const t = await res.text().catch(() => "");
+            throw new Error(t || "Failed to load bank details");
+          }
+
+          const bank = await res.json();
+
           bankUnlocked = true;
-          renderRecord(CURRENT_RECORD);
+          bankNameInput.value = bank.bankName || "—";
+          accHolderInput.value = bank.accountHolderName || "—";
+          accNumberInput.value = bank.accountNumber || "—";
+          routingInput.value = bank.routingNumber || "—";
 
           openModal(
             "Bank Details",
             `<pre style="white-space:pre-wrap; margin:0;">
-Bank Name: ${escapeHtml(CURRENT_RECORD?.bankName || "—")}
-Account Holder: ${escapeHtml(CURRENT_RECORD?.accountHolderName || "—")}
-Account Number: ${escapeHtml(CURRENT_RECORD?.accountNumber || "—")}
-Routing Number: ${escapeHtml(CURRENT_RECORD?.routingNumber || "—")}
+Bank Name: ${escapeHtml(bank.bankName || "—")}
+Account Holder: ${escapeHtml(bank.accountHolderName || "—")}
+Account Number: ${escapeHtml(bank.accountNumber || "—")}
+Routing Number: ${escapeHtml(bank.routingNumber || "—")}
 </pre>`
           );
         },
+        
       });
     } catch (e) {
       showMessage(e.message || "Bank OTP failed", "err");
@@ -475,51 +496,42 @@ CryptoMeta: ${escapeHtml(JSON.stringify(meta.cryptoMeta || {}, null, 2))}
             return;
           }
 
-          // download (NO META CALL HERE)
-          /*
-          const res = await apiDownloadAuth(
-            `/records/files/${encodeURIComponent(fileId)}/download`,
-            actionToken
-          );
-
-          const blob = await res.blob();
-
-          // filename: header -> record list -> fallback
-          let filename =
-            filenameFromContentDisposition(res.headers.get("content-disposition")) ||
-            fileNameFromRecord(fileId) ||
-            "download.bin";
-
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = filename;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          URL.revokeObjectURL(url);
-          */
-         const { blob, filename: headerName } = await apiDownloadBlobAuth(
+        const { blob, filename: headerName } = await apiDownloadBlobAuth(
   `/records/files/${encodeURIComponent(fileId)}/download`,
   actionToken
 );
 
-// fallback filename from record list
 const recordName = fileNameFromRecord(fileId);
 const filename = headerName || recordName || "download.bin";
 
-console.log("BLOB SIZE:", blob.size, "TYPE:", blob.type); // should be 826779
+if (window.showSaveFilePicker) {
+  const handle = await window.showSaveFilePicker({
+    suggestedName: filename,
+    types: [
+      {
+        description: "Files",
+        accept: {
+          [blob.type || "application/octet-stream"]: [`.${filename.split(".").pop() || "bin"}`],
+        },
+      },
+    ],
+  });
 
-const url = URL.createObjectURL(blob);
-const a = document.createElement("a");
-a.href = url;
-a.download = filename;
-document.body.appendChild(a);
-a.click();
-a.remove();
-URL.revokeObjectURL(url);
+  const writable = await handle.createWritable();
+  await writable.write(blob);
+  await writable.close();
+} else {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
-          showMessage("Download started.", "ok");
+showMessage("Download started.", "ok");
         },
       });
     } catch (err) {

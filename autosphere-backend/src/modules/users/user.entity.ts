@@ -82,4 +82,17 @@ isVerified: boolean;
 
 @Column({ type: 'boolean', default: false })
 isBlocked: boolean;
+//
+@Column({ type: 'varchar', length: 120, nullable: true, default: null })
+tradeLicenseModelFileId: string | null;
+
+@Column({ type: 'varchar', length: 40, nullable: true, default: 'pending_model' })
+tradeLicenseStorageStatus: string | null;
+
+@Column({ type: 'varchar', length: 120, nullable: true, default: null })
+incomeTaxModelFileId: string | null;
+
+@Column({ type: 'varchar', length: 40, nullable: true, default: 'pending_model' })
+incomeTaxStorageStatus: string | null;
+
 }
